@@ -586,6 +586,40 @@ class TestSyncWishlist:
         )
         assert titles == ["Already Requested", "Brand New"]
 
+    @pytest.mark.parametrize(("auto_remove", "removed"), [(True, ["10"]), (False, [])])
+    def test_a_fetched_book_the_library_now_holds_leaves_the_shelf(
+        self, user_db, db_path, monkeypatch, auto_remove, removed
+    ):
+        user = user_db.create_user(username="reader", role="user")
+        _request(user_db, user["id"], "10", content_type="ebook", title="Fetched")
+        _request(user_db, user["id"], "11", content_type="ebook", title="Still Downloading")
+        _configure(
+            monkeypatch,
+            HARDCOVER_SYNC_STATUSES="1",
+            HARDCOVER_SYNC_CONTENT_TYPE="ebook",
+            HARDCOVER_AUTO_REMOVE_ON_DOWNLOAD=auto_remove,
+        )
+        in_library = {"Fetched", "Owned Before"}
+        monkeypatch.setattr(
+            "shelfmark.core.library_index.is_in_library",
+            lambda book, *_args, **_kwargs: book.title in in_library,
+        )
+        calls = []
+
+        class _Shelf(_Provider):
+            def set_book_target_state(self, book_id, target, *, selected):
+                calls.append((book_id, target, selected))
+                return {"changed": True}
+
+        books = [_book(10, "Fetched"), _book(11, "Still Downloading"), _book(12, "Owned Before")]
+        self._use_provider(monkeypatch, _Shelf({1: [books]}))
+
+        summary = hardcover_sync.sync_wishlist(user_db, db_path=db_path, user_id=user["id"])
+
+        # A book owned before it was shelved was never fetched, so it stays on the shelf.
+        assert summary == {"added": 0, "skipped": 2, "in_library": 1, "errors": 0}
+        assert calls == [(book_id, "status:1", False) for book_id in removed]
+
     def test_a_library_that_cannot_be_read_stops_the_sync_before_anything_is_requested(
         self, user_db, db_path, monkeypatch
     ):
