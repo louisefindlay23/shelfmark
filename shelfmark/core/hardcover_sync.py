@@ -343,6 +343,25 @@ def _fetch_status_books(provider: Any, status_id: int) -> tuple[list[BookMetadat
     return books, failed
 
 
+def _remove_delivered(provider: Any, book: BookMetadata, status_id: int) -> None:
+    """Take a book Shelfmark fetched off the shelf it was synced from, now the library has it.
+
+    The UI's auto-remove only runs for downloads started while browsing that list, so a
+    download the sync queued would otherwise stay on the shelf for good.
+    """
+    from shelfmark.metadata_providers.hardcover import HARDCOVER_STATUS_PREFIX
+
+    try:
+        result = provider.set_book_target_state(
+            str(book.provider_id), f"{HARDCOVER_STATUS_PREFIX}{status_id}", selected=False
+        )
+    except Exception:
+        logger.exception("hardcover-sync: could not remove '%s' from its shelf", book.title)
+        return
+    if result.get("changed"):
+        logger.info("hardcover-sync: removed '%s' from shelf %s; in library", book.title, status_id)
+
+
 def sync_wishlist(
     user_db: UserDB,
     *,
@@ -399,6 +418,11 @@ def sync_wishlist(
 
     from shelfmark.core.requests_service import RequestServiceError, create_request
 
+    remove_delivered = bool(app_config.get("HARDCOVER_AUTO_REMOVE_ON_DOWNLOAD", True))
+    wanted_types = [
+        content_type for content_type in content_types if content_type not in blocked_types
+    ]
+
     with _history_connection(db_path) as history:
         for status_id in _configured_statuses():
             shelf, fetch_failed = _fetch_status_books(provider, status_id)
@@ -417,16 +441,18 @@ def sync_wishlist(
                     continue
                 provider_id = str(book.provider_id)
                 author = _primary_author(book)
+                delivered = 0  # wanted formats Shelfmark fetched that the library now holds
 
                 for content_type in content_types:
                     if content_type in blocked_types:
                         summary["skipped"] += 1
                         continue
-                    if (provider_id, content_type) in known_requests:
+                    if (provider_id, content_type) in known_requests or _already_downloaded(
+                        history, book.provider, provider_id, content_type
+                    ):
                         summary["skipped"] += 1
-                        continue
-                    if _already_downloaded(history, book.provider, provider_id, content_type):
-                        summary["skipped"] += 1
+                        if remove_delivered and library_index.is_in_library(book, content_type):
+                            delivered += 1
                         continue
                     if library_index.is_in_library(book, content_type):
                         summary["in_library"] += 1
@@ -478,6 +504,9 @@ def sync_wishlist(
                         book.title,
                         author,
                     )
+
+                if wanted_types and delivered == len(wanted_types):
+                    _remove_delivered(provider, book, status_id)
 
     logger.info("hardcover-sync complete: %s", summary)
     return summary
