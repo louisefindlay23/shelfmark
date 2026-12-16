@@ -102,6 +102,7 @@ def test_search_no_dcc_offer_releases_connection_and_caches_empty_result(monkeyp
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers = {"AudioBot"}
 
         def send_message(self, channel: str, message: str) -> None:
@@ -189,6 +190,7 @@ def test_audiobook_search_routes_to_configured_audiobook_channel_and_bot(monkeyp
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers: set[str] = set()
 
         def send_message(self, channel: str, message: str) -> None:
@@ -269,6 +271,7 @@ def test_audiobook_search_reuses_main_bot_when_only_channel_configured(monkeypat
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers: set[str] = set()
 
         def send_message(self, channel: str, message: str) -> None:
@@ -449,6 +452,7 @@ def _search_once(monkeypatch, settings: dict[str, str], content_type: str = "ebo
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers: set[str] = set()
 
         def send_message(self, channel: str, message: str) -> None:
@@ -568,6 +572,7 @@ def test_search_waits_for_a_results_file_named_for_its_own_query(monkeypatch):
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers = {"AudioBot"}
 
         def send_message(self, channel: str, message: str) -> None:
@@ -599,6 +604,7 @@ def test_search_on_a_dropped_connection_is_an_error_and_is_not_cached(monkeypatc
 
     class FakeClient:
         is_connected = False
+        last_wait_timed_out = False
         online_servers = {"AudioBot"}
 
         def send_message(self, channel: str, message: str) -> None:
@@ -638,6 +644,7 @@ def test_identical_searches_queued_on_the_lock_post_the_query_only_once(monkeypa
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers = {"AudioBot"}
 
         def send_message(self, channel: str, message: str) -> None:
@@ -707,6 +714,7 @@ def test_search_rechecks_the_cache_once_it_has_the_lock(monkeypatch):
 
     class FakeClient:
         is_connected = True
+        last_wait_timed_out = False
         online_servers: set[str] = set()
 
         def send_message(self, _channel: str, message: str) -> None:
@@ -906,3 +914,13 @@ def test_a_no_results_reply_just_before_the_deadline_is_cached(monkeypatch):
 
     assert error is None
     assert len(cache_calls) == 1
+
+
+def test_a_search_the_bot_never_answers_is_unavailable_and_not_cached(monkeypatch):
+    client = _WaitingClient()
+    client.wait_for_dcc = lambda **_kwargs: setattr(client, "last_wait_timed_out", True)
+
+    cache_calls, error = _search_with(monkeypatch, client)
+
+    assert "did not reply" in str(error)
+    assert cache_calls == []
