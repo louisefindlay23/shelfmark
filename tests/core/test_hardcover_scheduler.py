@@ -155,7 +155,7 @@ class TestRunOnce:
             "accounts": 1,
         }
         assert result["auto_download"] == {"queued": 1}
-        assert calls["sync"] == [(user_db, {"db_path": "/data/users.db"})]
+        assert calls["sync"] == [(user_db, {"db_path": "/data/users.db", "full": True})]
         # Sync now searches every request, whatever the no-match backoff says.
         assert calls["auto"][0][1]["ignore_backoff"] is True
 

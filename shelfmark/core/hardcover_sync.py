@@ -8,6 +8,7 @@ carry full metadata incl. covers) and the request-service validation/dedup path.
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,10 @@ logger = setup_logger(__name__)
 DEFAULT_SYNC_STATUSES = ("1",)
 _PAGE_LIMIT = 25  # Hardcover API page size.
 _MAX_PAGES = 40  # Safety bound (~1000 books) so a bad response can't loop forever.
+
+# When each account's whole shelf was last read, and for which settings. In memory, so the
+# first sync after a restart reads all of it.
+_full_reads: dict[tuple[int | None, tuple[int, ...], tuple[str, ...]], float] = {}
 
 
 def _configured_token(user_id: int | None = None) -> str:
@@ -343,6 +348,25 @@ def _fetch_status_books(provider: Any, status_id: int) -> tuple[list[BookMetadat
     return books, failed
 
 
+def _full_read_interval_seconds() -> float:
+    """How often the whole shelf is read, 0 when every sync reads it."""
+    raw = app_config.get("HARDCOVER_SYNC_FULL_INTERVAL_HOURS", 0)
+    try:
+        hours = float(raw) if isinstance(raw, (int, float, str)) else 0.0
+    except ValueError:
+        return 0.0
+    return max(hours, 0.0) * 3600.0
+
+
+def _fetch_recent_books(provider: Any, status_id: int) -> tuple[list[BookMetadata], bool]:
+    """The shelf's latest changes: the books read, and whether the fetch failed."""
+    try:
+        return provider._fetch_recent_user_books_by_status(status_id, _PAGE_LIMIT), False
+    except Exception as exc:  # noqa: BLE001 - network/provider errors shouldn't abort the sync
+        logger.warning("hardcover-sync: fetch failed (status=%s, recent): %s", status_id, exc)
+        return [], True
+
+
 def _remove_delivered(provider: Any, book: BookMetadata, status_id: int) -> None:
     """Take a book Shelfmark fetched off the shelf it was synced from, now the library has it.
 
@@ -367,6 +391,7 @@ def sync_wishlist(
     *,
     db_path: str | None = None,
     user_id: int | None = None,
+    full: bool = False,
 ) -> dict[str, int]:
     """Sync configured Hardcover shelves into pending requests.
 
@@ -378,6 +403,10 @@ def sync_wishlist(
     Pass ``user_id`` to sync that user's own Hardcover account: their token is used and
     the requests are theirs. Omit it for the app-level token, whose requests are owned
     by :func:`resolve_request_owner`.
+
+    With ``HARDCOVER_SYNC_FULL_INTERVAL_HOURS`` set, only the latest changes to each shelf
+    are read until that long has passed since the whole of it was. ``full=True`` reads all
+    of it regardless.
     """
     summary = {"added": 0, "skipped": 0, "in_library": 0, "errors": 0}
 
@@ -423,9 +452,21 @@ def sync_wishlist(
         content_type for content_type in content_types if content_type not in blocked_types
     ]
 
+    statuses = _configured_statuses()
+    read_key = (user_id if per_user else None, tuple(statuses), tuple(wanted_types))
+    interval = _full_read_interval_seconds()
+    last_full = _full_reads.get(read_key)
+    read_all = full or not interval or last_full is None or time.monotonic() - last_full >= interval
+    started = time.monotonic()
+    shelf_books = 0
+    shelf_failed = False
+
     with _history_connection(db_path) as history:
-        for status_id in _configured_statuses():
-            shelf, fetch_failed = _fetch_status_books(provider, status_id)
+        for status_id in statuses:
+            fetch = _fetch_status_books if read_all else _fetch_recent_books
+            shelf, fetch_failed = fetch(provider, status_id)
+            shelf_books += len(shelf)
+            shelf_failed = shelf_failed or fetch_failed
             if fetch_failed:
                 summary["errors"] += 1
             for book in shelf:
@@ -507,6 +548,11 @@ def sync_wishlist(
 
                 if wanted_types and delivered == len(wanted_types):
                     _remove_delivered(provider, book, status_id)
+
+    # An empty read may be an error the provider swallowed. Reading an empty shelf again
+    # costs one request, the same as a recent read, so it is never counted.
+    if read_all and shelf_books and not shelf_failed:
+        _full_reads[read_key] = started
 
     logger.info("hardcover-sync complete: %s", summary)
     return summary

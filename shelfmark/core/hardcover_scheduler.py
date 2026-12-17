@@ -240,7 +240,7 @@ def _admin_ids(user_db: UserDB) -> set[int]:
 
 
 def _sync_all_accounts(
-    user_db: UserDB, *, db_path: str | None, scope: SyncScope = "all"
+    user_db: UserDB, *, db_path: str | None, scope: SyncScope = "all", full: bool = False
 ) -> dict[str, Any]:
     """Sync every connected Hardcover account, then the app-level token.
 
@@ -262,6 +262,8 @@ def _sync_all_accounts(
         admins = _admin_ids(user_db)
         per_user_ids = [user_id for user_id in connected_ids if user_id in admins]
     attempted = 0
+    # Only a manual sync insists; otherwise the sync decides how much of each shelf to read.
+    read: dict[str, Any] = {"full": True} if full else {}
 
     def merge(summary: dict[str, int]) -> None:
         """Add one account's sync summary to the running totals."""
@@ -273,7 +275,7 @@ def _sync_all_accounts(
             break
         attempted += 1
         try:
-            merge(sync_wishlist(user_db, db_path=db_path, user_id=user_id))
+            merge(sync_wishlist(user_db, db_path=db_path, user_id=user_id, **read))
         except Exception:
             logger.exception("hardcover-sync: sync failed for user %s", user_id)
             totals["errors"] += 1
@@ -293,7 +295,7 @@ def _sync_all_accounts(
     elif run_app_level:
         attempted += 1
         try:
-            merge(sync_wishlist(user_db, db_path=db_path))
+            merge(sync_wishlist(user_db, db_path=db_path, **read))
         except Exception:
             logger.exception("hardcover-sync: app-level sync failed")
             totals["errors"] += 1
@@ -315,7 +317,7 @@ def _cycle_body(
 
     sync_summary: dict[str, Any] | None = None
     if force or bool(app_config.get("HARDCOVER_SYNC_ENABLED", False)):
-        sync_summary = _sync_all_accounts(user_db, db_path=db_path, scope=scope)
+        sync_summary = _sync_all_accounts(user_db, db_path=db_path, scope=scope, full=force)
     auto_kwargs: dict[str, Any] = {
         "queue_release": queue_release,
         "db_path": db_path,

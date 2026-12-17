@@ -223,6 +223,49 @@ query GetCurrentUserBooksByStatus($statusId: Int!, $limit: Int!, $offset: Int!) 
 }
 """
 
+# The same shelf, newest change first, for the cycles that do not read all of it. It cannot
+# use distinct_on, which would force the order to start with book_id.
+RECENT_USER_BOOKS_BY_STATUS_QUERY = """
+query GetRecentUserBooksByStatus($statusId: Int!, $limit: Int!) {
+    me {
+        status_books: user_books(
+            where: {status_id: {_eq: $statusId}}
+            order_by: [{updated_at: desc_nulls_last}, {id: desc}]
+            limit: $limit
+        ) {
+            book {
+                id
+                title
+                subtitle
+                slug
+                release_date
+                headline
+                description
+                pages
+                rating
+                ratings_count
+                users_count
+                cached_image
+                cached_contributors
+                contributions(where: {contribution: {_eq: "Author"}}) {
+                    author {
+                        name
+                    }
+                }
+                featured_book_series {
+                    position
+                    series {
+                        id
+                        name
+                        primary_books_count
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+
 BOOK_TARGET_MEMBERSHIP_QUERY = """
 query GetBookTargetMembership($bookId: Int!) {
     me {
@@ -1960,6 +2003,46 @@ class HardcoverProvider(MetadataProvider):
         """Return cached status-shelf books keyed by user id and shelf."""
         return self._fetch_user_books_by_status(status_id, page, limit)
 
+    def _parse_status_books(self, status_books: list, status_id: int) -> list[BookMetadata]:
+        """Parse the ``status_books`` rows of a shelf query, skipping any that fail."""
+        books: list[BookMetadata] = []
+        for item in status_books:
+            if not isinstance(item, dict):
+                continue
+            book_data = item.get("book", {})
+            if not isinstance(book_data, dict) or not book_data:
+                continue
+            try:
+                parsed_book = self._parse_book(book_data)
+                if parsed_book:
+                    books.append(parsed_book)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                logger.debug(
+                    "Failed to parse Hardcover status book for status_id=%s: %s", status_id, exc
+                )
+
+        return books
+
+    def _fetch_recent_user_books_by_status(self, status_id: int, limit: int) -> list[BookMetadata]:
+        """The books most recently changed on a status shelf, in one uncached request.
+
+        Raises when Hardcover cannot be asked, so a failure is not taken for no news.
+        """
+        result = self._execute_query(
+            RECENT_USER_BOOKS_BY_STATUS_QUERY,
+            {"statusId": status_id, "limit": limit},
+            raise_on_error=True,
+        )
+        me_data = (result or {}).get("me", {})
+        if isinstance(me_data, list) and me_data:
+            me_data = me_data[0]
+        if not isinstance(me_data, dict):
+            return []
+
+        books = self._parse_status_books(me_data.get("status_books", []), status_id)
+        # A book can be on the shelf more than once.
+        return list({book.provider_id: book for book in books}.values())
+
     def _fetch_user_books_by_status(self, status_id: int, page: int, limit: int) -> SearchResult:
         """Fetch books from the current user's Hardcover status shelf."""
         if not self.api_key:
@@ -1993,21 +2076,7 @@ class HardcoverProvider(MetadataProvider):
         except TypeError, ValueError:
             total_found = 0
 
-        books: list[BookMetadata] = []
-        for item in status_books:
-            if not isinstance(item, dict):
-                continue
-            book_data = item.get("book", {})
-            if not isinstance(book_data, dict) or not book_data:
-                continue
-            try:
-                parsed_book = self._parse_book(book_data)
-                if parsed_book:
-                    books.append(parsed_book)
-            except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                logger.debug(
-                    "Failed to parse Hardcover status book for status_id=%s: %s", status_id, exc
-                )
+        books = self._parse_status_books(status_books, status_id)
 
         has_more = offset + len(status_books) < total_found
 

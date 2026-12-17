@@ -166,6 +166,18 @@ def hardcover_sync_settings() -> list[SettingsField]:
             ],
             default="hours",
         ),
+        NumberField(
+            key="HARDCOVER_SYNC_FULL_INTERVAL_HOURS",
+            label="Read the whole shelf every (hours)",
+            description=(
+                "Saves Hardcover requests on a short sync interval: in between, each sync reads "
+                "only the 25 most recently changed books on each shelf, in one request. "
+                "0 reads the whole shelf every time. Sync now always reads all of it."
+            ),
+            default=0,
+            min_value=0,
+            max_value=10000,
+        ),
         HeadingField(
             key="auto_download_heading",
             title="Automatic Downloads",
