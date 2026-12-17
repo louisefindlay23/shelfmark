@@ -1185,6 +1185,7 @@ Custom label for the OIDC sign-in button on the login page.
 | `HARDCOVER_SYNC_CONTENT_TYPE` | Content type for synced requests. "Ebooks and audiobooks" creates one request of each per shelf book; every request is checked against its own library and downloaded with its own format guard and source priority. | string (choice) | `audiobook` |
 | `HARDCOVER_SYNC_INTERVAL` | How often the scheduled sync runs (minimum 1 minute). | number | `6` |
 | `HARDCOVER_SYNC_INTERVAL_UNIT` | Whether the sync interval is measured in minutes or hours. | string (choice) | `hours` |
+| `HARDCOVER_SYNC_FULL_INTERVAL_HOURS` | Saves Hardcover requests on a short sync interval: in between, each sync reads only the 25 most recently changed books on each shelf, in one request. 0 reads the whole shelf every time. Sync now always reads all of it. | number | `0` |
 | `AUTO_DOWNLOAD_ENABLED` | Auto-approve and auto-download matching releases for Hardcover requests. Another user's request is only approved this way where their request policy already lets them download directly; the rest wait for an admin, unless the book is already in a library you check, which closes them. | boolean | `false` |
 | `AUTO_DOWNLOAD_FULFIL_BOOK_REQUESTS` | For users on Request Book, who leave the choice of release to an admin, pick the release automatically as an admin would: the same strict match, library check and retries as above, on every source not blocked for them. A request nothing matches stays pending for an admin. Requests under Request Release, and blocked ones, are not touched. Needs automatic downloads to be on. | boolean | `false` |
 | `AUTO_DOWNLOAD_SOURCE_PRIORITY` | Drag to set which release sources are tried first for audiobook requests. The first source with a strict match wins. Disabled sources are skipped. | JSON array | _empty list_ |
@@ -1257,6 +1258,16 @@ Whether the sync interval is measured in minutes or hours.
 - **Type:** string (choice)
 - **Default:** `hours`
 - **Options:** `minutes` (Minutes), `hours` (Hours)
+
+#### `HARDCOVER_SYNC_FULL_INTERVAL_HOURS`
+
+**Read the whole shelf every (hours)**
+
+Saves Hardcover requests on a short sync interval: in between, each sync reads only the 25 most recently changed books on each shelf, in one request. 0 reads the whole shelf every time. Sync now always reads all of it.
+
+- **Type:** number
+- **Default:** `0`
+- **Constraints:** min: 0, max: 10000
 
 #### `AUTO_DOWNLOAD_ENABLED`
 
