@@ -17,9 +17,9 @@ logger = setup_logger(__name__)
 # How long to keep an idle connection before closing it
 IDLE_TIMEOUT = 300.0  # 5 minutes
 # A message posted straight after joining is silently dropped (seen on IRCHighWay,
-# where one sent 33 seconds after the join was answered), so hold a new connection
-# back before anything is posted on it.
-POST_JOIN_DELAY = 35.0
+# where 3 seconds after the join was too soon and 5 was enough), so hold a new
+# connection back before anything is posted on it.
+POST_JOIN_DELAY = 8.0
 _IRC_CONNECTION_ERRORS = (IRCError, OSError, RuntimeError)
 
 
