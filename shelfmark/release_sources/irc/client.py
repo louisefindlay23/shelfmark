@@ -3,6 +3,7 @@
 Minimal IRC client for Shelfmark release searches.
 """
 
+import os
 import re
 import socket
 import ssl
@@ -28,6 +29,8 @@ SOCKET_TIMEOUT = 300.0  # 5 minutes - long because we wait for DCC offers
 RECV_BUFFER = 4096
 # How often a deadline-bound read wakes up to re-check the clock
 POLL_INTERVAL = 2.0
+# How long to wait for NickServ to answer IDENTIFY
+NICKSERV_TIMEOUT = 8.0
 
 # IRC channel user prefixes that indicate elevated status (ops, voice, etc.)
 # These are the download bots/servers
@@ -235,6 +238,7 @@ class IRCClient:
                     sock.settimeout(SOCKET_TIMEOUT)  # Restore timeout
                     self._connected = True
                     logger.info("Connected as %s", self.nick)
+                    self._identify_nickserv()
                     return
 
                 # Check for fatal errors
@@ -247,6 +251,27 @@ class IRCClient:
 
         msg = "Timeout waiting for server welcome"
         raise IRCConnectionError(msg)
+
+    def _identify_nickserv(self) -> None:
+        """Log a registered nick in, when NICKSERV_PASSWORD is set.
+
+        A failed login is only logged: searching does not depend on it.
+        """
+        password = os.environ.get("NICKSERV_PASSWORD", "")
+        if not password:
+            return
+
+        self._send(f"PRIVMSG NickServ :IDENTIFY {password}")
+        for msg in self.read_messages(deadline=time.time() + NICKSERV_TIMEOUT):
+            if (self._sender_nick(msg) or "").casefold() != "nickserv":
+                continue
+            reply = _IRC_FORMATTING.sub("", msg.trailing or "").casefold()
+            if "password accepted" in reply:
+                logger.info("NickServ identified %s", self.nick)
+                return
+            if "incorrect" in reply or "isn't registered" in reply or "not registered" in reply:
+                break
+        logger.warning("NickServ did not accept the login for %s", self.nick)
 
     def disconnect(self) -> None:
         """Gracefully disconnect from server."""
