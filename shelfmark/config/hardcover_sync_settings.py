@@ -233,7 +233,8 @@ def hardcover_sync_settings() -> list[SettingsField]:
             label="Ebook source priority",
             description=(
                 "Drag to set which release sources are tried first for ebook requests. "
-                "The first source with a strict match wins. Disabled sources are skipped."
+                "The first source with an EPUB wins; other formats are used only when no "
+                "source has one. Disabled sources are skipped."
             ),
             options=_ebook_source_options,
             default=[],

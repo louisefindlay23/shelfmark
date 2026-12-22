@@ -1410,6 +1410,121 @@ class TestContentTypeAwareMatching:
         )
 
 
+class TestEpubFirst:
+    """Ebook requests: an EPUB on a later source beats another format on an earlier one."""
+
+    @pytest.fixture(autouse=True)
+    def _config(self, monkeypatch):
+        monkeypatch.setattr(auto_download, "app_config", _Config())
+        monkeypatch.setattr(auto_download, "_ebook_formats", lambda: {"epub", "azw3", "mobi"})
+        monkeypatch.setattr(
+            auto_download, "_inspect_candidate", lambda _data: (False, False), raising=True
+        )
+
+    def _run(self, user_db, monkeypatch, found, *, content_type="ebook"):
+        admin = user_db.create_user(username="admin", role="admin")
+        reader = user_db.create_user(username="reader", role="user")
+        row = _pending_request(user_db, reader["id"])
+        _stub_provider(monkeypatch, _book())
+        searched = []
+
+        def _search(source_name, *_args, **_kwargs):
+            searched.append(source_name)
+            return None, found[source_name], None
+
+        monkeypatch.setattr(auto_download, "search_source_releases", _search)
+        outcome = auto_download.auto_download_request(
+            user_db,
+            row,
+            sources=list(found),
+            content_type=content_type,
+            min_seeders=1,
+            queue_release=lambda *_args, **_kwargs: (True, None),
+            admin_user_id=admin["id"],
+        )
+        return outcome, searched
+
+    def _ebook(self, source, fmt, title="Dungeon Crawler Carl - Matt Dinniman"):
+        return _release(
+            source=source,
+            source_id=f"{source}-{fmt}",
+            title=title,
+            format=fmt,
+            content_type="ebook",
+        )
+
+    def test_later_epub_beats_earlier_mobi(self, user_db, monkeypatch):
+        outcome, searched = self._run(
+            user_db,
+            monkeypatch,
+            {"first": [self._ebook("first", "mobi")], "second": [self._ebook("second", "epub")]},
+        )
+        assert (outcome.status, outcome.source) == ("queued", "second")
+        assert searched == ["first", "second"]
+
+    def test_epub_on_the_first_source_ends_the_search(self, user_db, monkeypatch):
+        outcome, searched = self._run(
+            user_db,
+            monkeypatch,
+            {"first": [self._ebook("first", "epub")], "second": [self._ebook("second", "epub")]},
+        )
+        assert (outcome.status, outcome.source) == ("queued", "first")
+        assert searched == ["first"]
+
+    def test_without_an_epub_the_best_other_format_is_used(self, user_db, monkeypatch):
+        outcome, _ = self._run(
+            user_db,
+            monkeypatch,
+            {
+                "first": [self._ebook("first", "mobi")],
+                "second": [self._ebook("second", "azw3")],
+                "third": [self._ebook("third", "azw3")],
+            },
+        )
+        assert (outcome.status, outcome.source) == ("queued", "second")
+
+    def test_fallback_is_used_when_the_later_source_finds_nothing(self, user_db, monkeypatch):
+        outcome, _ = self._run(
+            user_db, monkeypatch, {"first": [self._ebook("first", "mobi")], "second": []}
+        )
+        assert (outcome.status, outcome.source) == ("queued", "first")
+
+    def test_epub_named_only_in_the_title_counts(self, user_db, monkeypatch):
+        outcome, _ = self._run(
+            user_db,
+            monkeypatch,
+            {
+                "first": [self._ebook("first", "mobi")],
+                "second": [
+                    self._ebook("second", None, "Matt Dinniman - Dungeon Crawler Carl (epub)")
+                ],
+            },
+        )
+        assert (outcome.status, outcome.source) == ("queued", "second")
+
+    def test_first_match_still_wins_when_epub_is_not_enabled(self, user_db, monkeypatch):
+        monkeypatch.setattr(auto_download, "_ebook_formats", lambda: {"mobi", "azw3"})
+        outcome, searched = self._run(
+            user_db,
+            monkeypatch,
+            {"first": [self._ebook("first", "mobi")], "second": [self._ebook("second", "azw3")]},
+        )
+        assert (outcome.status, outcome.source) == ("queued", "first")
+        assert searched == ["first"]
+
+    @pytest.mark.parametrize(
+        ("fmt", "title", "expected"),
+        [
+            ("mobi", "Dune (epub)", "mobi"),
+            (None, "Dune (epub, mobi)", "epub"),
+            (None, "Dune.azw3", "azw3"),
+            (None, "Dune Mobile", ""),
+        ],
+    )
+    def test_format_comes_from_the_source_or_else_the_name(self, fmt, title, expected):
+        assert auto_download._ebook_format(self._ebook("s", fmt, title)) == expected
+
+
 class TestContentTypeSourcePriority:
     @pytest.fixture(autouse=True)
     def _sources(self, monkeypatch):

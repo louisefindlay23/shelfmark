@@ -98,7 +98,8 @@ EBOOK_FORMAT_MARKERS = (
     "cbz",
     "cbr",
 )
-# Ebook format ranking for tie-breaking within a single source.
+# Ebook format ranking, best first. Within a source it picks the copy to take; across sources
+# it decides which one to settle for when none of them has an EPUB.
 _EBOOK_FORMAT_RANK = {"epub": 4, "kepub": 3, "azw3": 3, "mobi": 2, "azw": 2, "fb2": 1, "pdf": 1}
 # Audiobook signals we recognise in free-text release titles in addition to formats.
 AUDIOBOOK_TITLE_MARKERS = ("audiobook", "unabridged", "m4b", "audio book")
@@ -569,13 +570,25 @@ def _peer_rank(release: Release) -> tuple[int, int, int]:
     )
 
 
+def _ebook_format(release: Release) -> str:
+    """The release's ebook format, read from its name when the source reports none (Newznab).
+
+    A name listing several ("Dune (epub, mobi)") counts as the best of them.
+    """
+    fmt = (release.format or "").strip().lower()
+    if fmt in _EBOOK_FORMAT_RANK:
+        return fmt
+    named = _EBOOK_FORMAT_RANK.keys() & _tokens(release.title)
+    return max(named, key=lambda name: (_EBOOK_FORMAT_RANK[name], name), default="")
+
+
 def _release_sort_key(release: Release, content_type: str) -> tuple[int, ...]:
     """Best format first, then the copy others chose (download count, then seeders), then how
     well the peer can serve it (Soulseek), then size."""
     if content_type == "audiobook":
         rank = _FORMAT_RANK.get(_audiobook_format(release), 0)
     else:
-        rank = _EBOOK_FORMAT_RANK.get((release.format or "").strip().lower(), 0)
+        rank = _EBOOK_FORMAT_RANK.get(_ebook_format(release), 0)
     return (
         rank,
         _download_count(release),
@@ -1800,9 +1813,37 @@ def auto_download_request(
     source_errors: list[str] = []
     skipped_pack = False
 
+    def _queue(
+        source_name: str, chosen: Release, release_data: dict[str, Any]
+    ) -> AutoDownloadOutcome:
+        try:
+            fulfil_request(
+                user_db,
+                request_id=request_id,
+                admin_user_id=admin_user_id,
+                queue_release=queue_release,
+                release_data=release_data,
+            )
+        except RequestServiceError as exc:
+            logger.warning("auto-download: fulfil failed for request %s: %s", request_id, exc)
+            return AutoDownloadOutcome(request_id, "error", str(exc), source=source_name)
+        logger.info(
+            "auto-download: queued request %s from %s (%s)",
+            request_id,
+            source_name,
+            chosen.title,
+        )
+        return AutoDownloadOutcome(request_id, "queued", chosen.title, source=source_name)
+
     def _walk(searched_book: BookMetadata) -> AutoDownloadOutcome | None:
-        """Search the sources in priority order; the first with a strict match wins."""
+        """Search the sources in priority order; the first with a strict match wins.
+
+        For an ebook, a match that is not an EPUB waits until the other sources have been
+        asked for one. If none has it, the best format found wins, the earlier source on a tie.
+        """
         nonlocal skipped_pack
+        prefer_epub = content_type != "audiobook" and "epub" in ebook_formats
+        fallback: tuple[str, Release, dict[str, Any]] | None = None
         for source_name in sources:
             if cycle_expired():
                 source_errors.append(f"{source_name}: the sync cycle ran out of time")
@@ -1869,26 +1910,14 @@ def auto_download_request(
                     break  # already as good as it gets; don't inspect the rest
             if chosen is None:
                 continue
-
-            try:
-                fulfil_request(
-                    user_db,
-                    request_id=request_id,
-                    admin_user_id=admin_user_id,
-                    queue_release=queue_release,
-                    release_data=release_data,
-                )
-            except RequestServiceError as exc:
-                logger.warning("auto-download: fulfil failed for request %s: %s", request_id, exc)
-                return AutoDownloadOutcome(request_id, "error", str(exc), source=source_name)
-            logger.info(
-                "auto-download: queued request %s from %s (%s)",
-                request_id,
-                source_name,
-                chosen.title,
-            )
-            return AutoDownloadOutcome(request_id, "queued", chosen.title, source=source_name)
-        return None
+            if not prefer_epub or _ebook_format(chosen) == "epub":
+                return _queue(source_name, chosen, release_data)
+            if fallback is None or (
+                _EBOOK_FORMAT_RANK.get(_ebook_format(chosen), 0)
+                > _EBOOK_FORMAT_RANK.get(_ebook_format(fallback[1]), 0)
+            ):
+                fallback = (source_name, chosen, release_data)
+        return _queue(*fallback) if fallback is not None else None
 
     # The whole walk, variants included, shares one search budget, as it does for a search
     # from the UI: a stuck first source cannot spend the request on its own.
